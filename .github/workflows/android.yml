@@ -8,6 +8,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q DinlipiPro-Android-Source.zip -d android
+      - name: Resolve KSP directly from Maven Central (verified 1.7.1 source)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("android/settings.gradle.kts")
+          text = path.read_text()
+          old = "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }"
+          if text.count(old) != 1:
+              raise SystemExit("Unexpected settings.gradle.kts; refusing to modify")
+          new = """pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              resolutionStrategy {
+                  eachPlugin {
+                      if (requested.id.id == "com.google.devtools.ksp") {
+                          val version = requireNotNull(requested.version)
+                          useModule("com.google.devtools.ksp:symbol-processing-gradle-plugin:" + version)
+                      }
+                  }
+              }
+          }"""
+          # Version-less plugin requests in app/build.gradle.kts inherit the
+          # explicitly versioned root plugin. Supply the verified root version.
+          new = new.replace("requireNotNull(requested.version)", 'requested.version ?: "2.0.21-1.0.28"')
+          path.write_text(text.replace(old, new))
+          PY
+          grep -F 'versionName = "1.7.1"' android/app/build.gradle.kts
+          grep -F 'version "2.0.21-1.0.28"' android/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -18,15 +45,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - run: gradle --no-daemon :app:assembleDebug :app:bundleRelease
+      - name: Resolve dependencies and build diagnostic debug APK
+        run: gradle --no-daemon --refresh-dependencies --stacktrace :app:testDebugUnitTest :app:assembleDebug
+        working-directory: android
+      - name: Verify debug APK signature and checksum
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "android/app/build/outputs/apk/debug/app-debug.apk"
+          sha256sum "android/app/build/outputs/apk/debug/app-debug.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dinlipi-Pro-1.7.1-diagnostic-debug-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Build unsigned diagnostic bundle
+        run: gradle --no-daemon --stacktrace :app:bundleRelease
         working-directory: android
       - uses: actions/upload-artifact@v4
         with:
-          name: Dinlipi-Pro-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Dinlipi-Pro-Unsigned-AAB
+          name: Dinlipi-Pro-1.7.1-diagnostic-unsigned-AAB
           path: android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
